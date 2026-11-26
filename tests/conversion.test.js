@@ -28,3 +28,14 @@ test('full QX document includes empty remote and auxiliary modules', () => {
     assert.equal(output.split('\n').filter((line) => line === `[${name}]`).length, 1, name);
   }
 });
+test('txtToHtml outputs dark theme styling and escapes HTML', () => {
+  const html = ctx.txtToHtml('<hello> & "world"', 'notes.txt');
+  assert.match(html, /background:#131613/);
+  assert.match(html, /color:#e4e7df/);
+  assert.match(html, /&lt;hello&gt; &amp; &quot;world&quot;/);
+  assert.match(html, /<title>notes<\/title>/);
+});
+test('default input format is txt and output format is html', () => {
+  assert.match(source, /<option value="txt" selected>/);
+  assert.match(source, /<option value="html" selected>/);
+});
