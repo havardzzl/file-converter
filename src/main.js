@@ -25,19 +25,56 @@ const qxRule = (rule) => {
   return [map[kind], ...values].join(', ');
 };
 
+const builtinPolicy = (name) => ({ direct: 'direct', reject: 'reject', proxy: 'proxy' })[String(name).trim().toLowerCase()] || null;
+
+function clashProxyToQx(p) {
+  const type = p.type || 'anytls';
+  if (type === 'anytls') {
+    return `anytls = ${p.server}:${p.port}, password=${p.password || ''}, over-tls=true, tls-host=${p.sni || ''}, tls-verification=${p['skip-cert-verify'] ? 'false' : 'true'}, fast-open=${p.tfo ? 'true' : 'false'}, udp-relay=${p.udp === false ? 'false' : 'true'}, tag=${p.name}`;
+  }
+  if (type === 'vless') {
+    const network = p.network || 'tcp';
+    if (!['tcp', 'ws', 'http'].includes(network)) return null;
+    const parts = [`${p.server}:${p.port}`, 'method=none', `password=${p.uuid || ''}`];
+    if (network === 'ws') {
+      parts.push(`obfs=${p.tls ? 'wss' : 'ws'}`);
+      const host = p['ws-opts']?.headers?.Host || p.servername;
+      if (host) parts.push(`obfs-host=${String(host).toLowerCase()}`);
+      if (p['ws-opts']?.path) parts.push(`obfs-uri=${p['ws-opts'].path}`);
+    } else {
+      if (network === 'http') parts.push('obfs=http');
+      else if (p.tls) parts.push('obfs=over-tls');
+      if (p.servername) parts.push(`obfs-host=${String(p.servername).toLowerCase()}`);
+    }
+    if (p.tls) parts.push(`tls-verification=${p['skip-cert-verify'] ? 'false' : 'true'}`);
+    if (p.flow) parts.push(`vless-flow=${p.flow}`);
+    const reality = p['reality-opts'] || {};
+    if (reality['public-key']) parts.push(`reality-base64-pubkey=${reality['public-key']}`);
+    if (reality['short-id'] !== undefined && reality['short-id'] !== null && reality['short-id'] !== '') parts.push(`reality-hex-shortid=${reality['short-id']}`);
+    parts.push(`fast-open=${p.tfo ? 'true' : 'false'}`, `udp-relay=${p.udp === false ? 'false' : 'true'}`, `tag=${p.name}`);
+    return `vless=${parts.join(', ')}`;
+  }
+  return null;
+}
+
 function clashToQx(text) {
   const data = yaml.load(text) || {};
   const proxies = data.proxies || [];
   const groups = data['proxy-groups'] || [];
   const icons = { Proxies: 'Proxy', HK: 'HK', JP: 'JP', SG: 'SG', US: 'US', YouTube: 'YouTube', Disney: 'Disney', Netflix: 'Netflix', Bahamut: 'Bahamut', Bilibili: 'bilibili', Spotify: 'Spotify', Steam: 'Steam', Telegram: 'Telegram', Google: 'Google', Microsoft: 'Microsoft', OpenAI: 'Siri', PayPal: 'PayPal', Apple: 'Apple' };
+  const servers = [];
+  const nodeNames = new Set();
+  for (const p of proxies.filter((p) => p?.server && p?.port)) {
+    const line = clashProxyToQx(p);
+    if (line) { servers.push(line); nodeNames.add(p.name); }
+    else servers.push(`# Unsupported proxy type: ${p.type || 'unknown'} (${p.name || 'unnamed'})`);
+  }
+  const groupNames = new Set(groups.map((g) => g?.name).filter(Boolean));
   const policy = groups.filter((g) => g?.name && Array.isArray(g.proxies)).map((g) => {
+    const candidates = g.proxies.map((name) => builtinPolicy(name) || (nodeNames.has(name) || groupNames.has(name) ? name : null)).filter(Boolean);
+    if (!candidates.length) candidates.push('direct');
     const icon = icons[g.name];
-    return `static=${g.name}, ${g.proxies.join(', ')}` + (icon ? `, img-url=https://raw.githubusercontent.com/AGWA5783/Qure/master/IconSet/Color/${icon}.png` : '');
-  });
-  const servers = proxies.filter((p) => p?.server && p?.port).map((p) => {
-    const type = p.type || 'anytls';
-    if (type !== 'anytls') return `# Unsupported proxy type: ${type} (${p.name || 'unnamed'})`;
-    return `anytls = ${p.server}:${p.port}, password=${p.password || ''}, over-tls=${p['skip-cert-verify'] ? 'true' : 'true'}, tls-host=${p.sni || ''}, fast-open=${p.tfo ? 'true' : 'false'}, udp-relay=${p.udp === false ? 'false' : 'true'}, tag=${p.name}`;
+    return `static=${g.name}, ${candidates.join(', ')}` + (icon ? `, img-url=https://raw.githubusercontent.com/AGWA5783/Qure/master/IconSet/Color/${icon}.png` : '');
   });
   const dns = data.dns || {};
   const dnsLines = [...new Set([...(dns.nameserver || []).filter((x) => !String(x).includes('://'))])].map((x) => `server=${x}`);
@@ -55,10 +92,21 @@ function qxToClash(text) {
   const proxies = [];
   for (const line of sections.server_local || []) {
     if (!line.trim() || line.trim().startsWith('#')) continue;
-    const match = line.match(/^\s*anytls\s*=\s*([^:]+):([0-9]+),\s*(.*)$/);
+    const match = line.match(/^\s*(anytls|vless)\s*=\s*([^:]+):([0-9]+),\s*(.*)$/);
     if (!match) continue;
-    const options = Object.fromEntries(match[3].split(',').map((item) => item.trim().split('=').map((x) => x.trim())).filter((pair) => pair.length === 2));
-    proxies.push({ name: options.tag || `Node-${proxies.length + 1}`, type: 'anytls', server: match[1], port: Number(match[2]), password: options.password || '', sni: options['tls-host'] || '', 'skip-cert-verify': true, udp: options['udp-relay'] !== 'false', tfo: options['fast-open'] === 'true' });
+    const options = Object.fromEntries(match[4].split(',').map((item) => item.trim().split('=').map((x) => x.trim())).filter((pair) => pair.length === 2));
+    const name = options.tag || `Node-${proxies.length + 1}`;
+    if (match[1] === 'vless') {
+      const obfs = options.obfs || '';
+      const proxy = { name, type: 'vless', server: match[2], port: Number(match[3]), uuid: options.password || '', tls: obfs === 'over-tls' || obfs === 'wss' || Boolean(options['reality-base64-pubkey']), network: obfs === 'ws' || obfs === 'wss' ? 'ws' : 'tcp', 'skip-cert-verify': options['tls-verification'] === 'false', udp: options['udp-relay'] !== 'false', tfo: options['fast-open'] === 'true' };
+      if (options['obfs-host']) proxy.servername = options['obfs-host'];
+      if (options['vless-flow']) proxy.flow = options['vless-flow'];
+      if (options['reality-base64-pubkey']) proxy['reality-opts'] = { 'public-key': options['reality-base64-pubkey'], ...(options['reality-hex-shortid'] ? { 'short-id': options['reality-hex-shortid'] } : {}) };
+      if (proxy.network === 'ws') proxy['ws-opts'] = { path: options['obfs-uri'] || '/', ...(options['obfs-host'] ? { headers: { Host: options['obfs-host'] } } : {}) };
+      proxies.push(proxy);
+      continue;
+    }
+    proxies.push({ name, type: 'anytls', server: match[2], port: Number(match[3]), password: options.password || '', sni: options['tls-host'] || '', 'skip-cert-verify': options['tls-verification'] === 'false', udp: options['udp-relay'] !== 'false', tfo: options['fast-open'] === 'true' });
   }
   const groups = (sections.policy || []).filter((line) => line.trim().startsWith('static=')).map((line) => {
     const values = line.slice(7).split(',').map(clean); const name = values.shift();
