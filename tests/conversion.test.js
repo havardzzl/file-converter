@@ -47,6 +47,15 @@ test('input and output formats stay paired in both directions', () => {
   assert.match(source, /\$\('#inputFormat'\)\.addEventListener\('change', \(\) => \{ \$\('#outputFormat'\)\.value = pairedFormat\(/);
   assert.match(source, /\$\('#outputFormat'\)\.addEventListener\('change', \(\) => \{ \$\('#inputFormat'\)\.value = pairedFormat\(/);
 });
+test('content changes trigger 1s debounced auto conversion', () => {
+  assert.match(source, /autoTimer = setTimeout\(runConvert, 1000\)/);
+  assert.match(source, /const scheduleAutoConvert = \(\) => \{ clearTimeout\(autoTimer\)/);
+  assert.match(source, /\$\('#input'\)\.addEventListener\('input', .*scheduleAutoConvert\(\)/);
+  assert.match(source, /\$\('#file'\)\.addEventListener\('change', .*scheduleAutoConvert\(\)/);
+  assert.match(source, /inputPane\.addEventListener\('drop', .*scheduleAutoConvert\(\)/);
+  assert.match(source, /\$\('#convert'\)\.addEventListener\('click', runConvert\)/);
+  assert.match(source, /\$\('#clear'\)\.addEventListener\('click', \(\) => \{ clearTimeout\(autoTimer\)/);
+});
 const vlessProxy = { name: '🇭🇰 [vless]HK-B', server: '1.2.3.4', port: 443, type: 'vless', uuid: '1264e036-c20c-4f3e-a425-e20416a1969a', tls: true, flow: 'xtls-rprx-vision', 'skip-cert-verify': true, 'reality-opts': { 'public-key': 'L7FJ-to6gVwKdjVWmAOVy6-xYLfCz_nLBBaGDtMv4Cg', 'short-id': '59447a69e5' }, servername: 'www.amazon.com', network: 'tcp', udp: true };
 test('vless reality node is emitted and referenced by static policy', () => {
   const output = convert(yaml.dump({ proxies: [vlessProxy], 'proxy-groups': [{ name: '🚀 手动切换', type: 'select', proxies: ['🇭🇰 [vless]HK-B', 'DIRECT'] }], rules: ['MATCH,DIRECT'] }));
