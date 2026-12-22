@@ -39,6 +39,14 @@ test('default input format is txt and output format is html', () => {
   assert.match(source, /<option value="txt" selected>/);
   assert.match(source, /<option value="html" selected>/);
 });
+test('input and output formats stay paired in both directions', () => {
+  assert.equal(ctx.pairedFormat('clash'), 'qx');
+  assert.equal(ctx.pairedFormat('qx'), 'clash');
+  assert.equal(ctx.pairedFormat('txt'), 'html');
+  assert.equal(ctx.pairedFormat('html'), 'txt');
+  assert.match(source, /\$\('#inputFormat'\)\.addEventListener\('change', \(\) => \{ \$\('#outputFormat'\)\.value = pairedFormat\(/);
+  assert.match(source, /\$\('#outputFormat'\)\.addEventListener\('change', \(\) => \{ \$\('#inputFormat'\)\.value = pairedFormat\(/);
+});
 const vlessProxy = { name: '🇭🇰 [vless]HK-B', server: '1.2.3.4', port: 443, type: 'vless', uuid: '1264e036-c20c-4f3e-a425-e20416a1969a', tls: true, flow: 'xtls-rprx-vision', 'skip-cert-verify': true, 'reality-opts': { 'public-key': 'L7FJ-to6gVwKdjVWmAOVy6-xYLfCz_nLBBaGDtMv4Cg', 'short-id': '59447a69e5' }, servername: 'www.amazon.com', network: 'tcp', udp: true };
 test('vless reality node is emitted and referenced by static policy', () => {
   const output = convert(yaml.dump({ proxies: [vlessProxy], 'proxy-groups': [{ name: '🚀 手动切换', type: 'select', proxies: ['🇭🇰 [vless]HK-B', 'DIRECT'] }], rules: ['MATCH,DIRECT'] }));
