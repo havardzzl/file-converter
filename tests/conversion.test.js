@@ -68,3 +68,44 @@ test('vless reality survives clash -> qx -> clash round trip', () => {
   assert.equal(p['reality-opts']['short-id'], '59447a69e5');
   assert.equal(p['skip-cert-verify'], true);
 });
+test('IP-to-IP hosts entry is commented, never emitted as alias', () => {
+  const output = convert(yaml.dump({ hosts: { '58.247.187.60': '180.188.20.132' }, rules: ['MATCH,DIRECT'] }));
+  assert.doesNotMatch(output, /^alias=\/58\.247\.187\.60\//m);
+  assert.doesNotMatch(output, /^address=\/58\.247\.187\.60\//m);
+  assert.match(output, /^# .*58\.247\.187\.60 -> 180\.188\.20\.132$/m);
+});
+test('domain hosts map to address for IPs and alias for domains, with +. expansion', () => {
+  const output = convert(yaml.dump({ hosts: { 'example.com': '1.2.3.4', 'a.example.com': 'b.example.com', '+.wild.com': ['5.6.7.8', '9.9.9.9'] }, rules: ['MATCH,DIRECT'] }));
+  assert.match(output, /^address=\/example\.com\/1\.2\.3\.4$/m);
+  assert.match(output, /^alias=\/a\.example\.com\/b\.example\.com$/m);
+  assert.match(output, /^address=\/wild\.com\/5\.6\.7\.8$/m);
+  assert.match(output, /^address=\/\*\.wild\.com\/9\.9\.9\.9$/m);
+  assert.doesNotMatch(output, /^alias=\/example\.com\//m);
+});
+test('domain hosts survive clash -> qx -> clash round trip', () => {
+  const qx = convert(yaml.dump({ hosts: { 'example.com': '1.2.3.4', 'a.example.com': 'b.example.com' }, rules: ['MATCH,DIRECT'] }));
+  const back = yaml.load(ctx.qxToClash(qx));
+  assert.equal(back.hosts['example.com'], '1.2.3.4');
+  assert.equal(back.hosts['a.example.com'], 'b.example.com');
+});
+const trojanProxy = { name: '🇭🇰 HK', server: '183.61.45.196', port: 8101, type: 'trojan', password: '82EF7BD0-F826-56F6-6AC6-3171D5E83496', sni: 'cos.ap-guangzhou.myqcloud.com', 'skip-cert-verify': true, udp: true };
+test('trojan node is emitted and referenced by static policy', () => {
+  const output = convert(yaml.dump({ proxies: [trojanProxy], 'proxy-groups': [{ name: 'Proxies', type: 'select', proxies: ['🇭🇰 HK', 'DIRECT'] }], rules: ['MATCH,DIRECT'] }));
+  assert.match(output, /^trojan=183\.61\.45\.196:8101, password=82EF7BD0-F826-56F6-6AC6-3171D5E83496, over-tls=true, tls-host=cos\.ap-guangzhou\.myqcloud\.com, tls-verification=false, fast-open=false, udp-relay=true, tag=🇭🇰 HK$/m);
+  assert.match(output, /^static=Proxies, 🇭🇰 HK, direct(, img-url=.*)?$/m);
+  assert.doesNotMatch(output, /Unsupported proxy type: trojan/);
+});
+test('trojan websocket maps to obfs=wss with host and uri', () => {
+  const output = convert(yaml.dump({ proxies: [{ ...trojanProxy, network: 'ws', 'ws-opts': { path: '/path', headers: { Host: 'ws.example.com' } } }], rules: ['MATCH,DIRECT'] }));
+  assert.match(output, /^trojan=.*obfs=wss, obfs-host=ws\.example\.com, obfs-uri=\/path, tls-host=cos\./m);
+});
+test('trojan survives clash -> qx -> clash round trip', () => {
+  const qx = convert(yaml.dump({ proxies: [trojanProxy], rules: ['MATCH,DIRECT'] }));
+  const back = yaml.load(ctx.qxToClash(qx));
+  const p = back.proxies[0];
+  assert.equal(p.type, 'trojan');
+  assert.equal(p.password, trojanProxy.password);
+  assert.equal(p.sni, trojanProxy.sni);
+  assert.equal(p['skip-cert-verify'], true);
+  assert.equal(p.udp, true);
+});

@@ -27,6 +27,24 @@ const qxRule = (rule) => {
 
 const builtinPolicy = (name) => ({ direct: 'direct', reject: 'reject', proxy: 'proxy' })[String(name).trim().toLowerCase()] || null;
 
+const isIp = (value) => /^(\d{1,3}\.){3}\d{1,3}$/.test(value) || (value.includes(':') && /^[0-9a-fA-F:.]+$/.test(value));
+
+// QX [dns]: alias 仅支持域名→域名；域名→IP 用 address；IP 起点的映射 QX 无对应写法，只能注释保留。
+function clashHostsToQx(hosts) {
+  const lines = [];
+  for (const [rawFrom, rawTo] of Object.entries(hosts || {})) {
+    const from = String(rawFrom).trim();
+    const targets = (Array.isArray(rawTo) ? rawTo : [rawTo]).map((x) => String(x ?? '').trim()).filter(Boolean);
+    if (!from || !targets.length) continue;
+    if (isIp(from)) { lines.push(`# 无法映射的 hosts（QX 不支持以 IP 为键）：${from} -> ${targets.join(', ')}`); continue; }
+    const domains = from.startsWith('+.') ? [from.slice(2), `*.${from.slice(2)}`] : [from];
+    const domainTarget = targets.find((x) => !isIp(x));
+    if (domainTarget) { for (const d of domains) lines.push(`alias=/${d}/${domainTarget}`); }
+    else { for (const d of domains) for (const ip of targets) lines.push(`address=/${d}/${ip}`); }
+  }
+  return lines;
+}
+
 function clashProxyToQx(p) {
   const type = p.type || 'anytls';
   if (type === 'anytls') {
@@ -54,6 +72,19 @@ function clashProxyToQx(p) {
     parts.push(`fast-open=${p.tfo ? 'true' : 'false'}`, `udp-relay=${p.udp === false ? 'false' : 'true'}`, `tag=${p.name}`);
     return `vless=${parts.join(', ')}`;
   }
+  if (type === 'trojan') {
+    const network = p.network || 'tcp';
+    if (!['tcp', 'ws'].includes(network)) return null;
+    const parts = [`${p.server}:${p.port}`, `password=${p.password || ''}`, 'over-tls=true'];
+    if (network === 'ws') {
+      parts.push('obfs=wss');
+      const wsHost = p['ws-opts']?.headers?.Host || p.sni;
+      if (wsHost) parts.push(`obfs-host=${String(wsHost).toLowerCase()}`);
+      if (p['ws-opts']?.path) parts.push(`obfs-uri=${p['ws-opts'].path}`);
+    }
+    parts.push(`tls-host=${p.sni || p.server}`, `tls-verification=${p['skip-cert-verify'] ? 'false' : 'true'}`, `fast-open=${p.tfo ? 'true' : 'false'}`, `udp-relay=${p.udp === false ? 'false' : 'true'}`, `tag=${p.name}`);
+    return `trojan=${parts.join(', ')}`;
+  }
   return null;
 }
 
@@ -78,7 +109,7 @@ function clashToQx(text) {
   });
   const dns = data.dns || {};
   const dnsLines = [...new Set([...(dns.nameserver || []).filter((x) => !String(x).includes('://'))])].map((x) => `server=${x}`);
-  const aliasLines = Object.entries(data.hosts || {}).map(([from, to]) => `alias=/${from}/${to}`);
+  const aliasLines = clashHostsToQx(data.hosts);
   const rules = (data.rules || []).map(qxRule).filter(Boolean);
   const unsupported = (data.rules || []).filter((r) => !qxRule(r)).map((r) => `# ${r}`);
   const out = [
@@ -92,7 +123,7 @@ function qxToClash(text) {
   const proxies = [];
   for (const line of sections.server_local || []) {
     if (!line.trim() || line.trim().startsWith('#')) continue;
-    const match = line.match(/^\s*(anytls|vless)\s*=\s*([^:]+):([0-9]+),\s*(.*)$/);
+    const match = line.match(/^\s*(anytls|vless|trojan)\s*=\s*([^:]+):([0-9]+),\s*(.*)$/);
     if (!match) continue;
     const options = Object.fromEntries(match[4].split(',').map((item) => item.trim().split('=').map((x) => x.trim())).filter((pair) => pair.length === 2));
     const name = options.tag || `Node-${proxies.length + 1}`;
@@ -103,6 +134,13 @@ function qxToClash(text) {
       if (options['vless-flow']) proxy.flow = options['vless-flow'];
       if (options['reality-base64-pubkey']) proxy['reality-opts'] = { 'public-key': options['reality-base64-pubkey'], ...(options['reality-hex-shortid'] ? { 'short-id': options['reality-hex-shortid'] } : {}) };
       if (proxy.network === 'ws') proxy['ws-opts'] = { path: options['obfs-uri'] || '/', ...(options['obfs-host'] ? { headers: { Host: options['obfs-host'] } } : {}) };
+      proxies.push(proxy);
+      continue;
+    }
+    if (match[1] === 'trojan') {
+      const proxy = { name, type: 'trojan', server: match[2], port: Number(match[3]), password: options.password || '', 'skip-cert-verify': options['tls-verification'] === 'false', udp: options['udp-relay'] !== 'false', tfo: options['fast-open'] === 'true' };
+      if (options['tls-host']) proxy.sni = options['tls-host'];
+      if (options.obfs === 'ws' || options.obfs === 'wss') { proxy.network = 'ws'; proxy['ws-opts'] = { path: options['obfs-uri'] || '/', ...(options['obfs-host'] ? { headers: { Host: options['obfs-host'] } } : {}) }; }
       proxies.push(proxy);
       continue;
     }
@@ -122,7 +160,13 @@ function qxToClash(text) {
     return [map[kind], ...args].join(',');
   }).filter(Boolean);
   const nameserver = (sections.dns || []).filter((x) => /^server=[^/]/.test(x) && !x.includes('://')).map((x) => x.slice(7).trim());
-  const config = { 'mixed-port': 7893, mode: 'rule', 'log-level': 'info', ipv6: false, dns: { enable: true, nameserver }, proxies, 'proxy-groups': groups, rules };
+  const hosts = {};
+  for (const line of sections.dns || []) {
+    const m = line.trim().match(/^(address|alias)=\/([^/]+)\/([^/\s]+)/);
+    if (!m) continue;
+    hosts[m[2]] = hosts[m[2]] ? [].concat(hosts[m[2]], m[3]) : m[3];
+  }
+  const config = { 'mixed-port': 7893, mode: 'rule', 'log-level': 'info', ipv6: false, ...(Object.keys(hosts).length ? { hosts } : {}), dns: { enable: true, nameserver }, proxies, 'proxy-groups': groups, rules };
   return yaml.dump(config, { noRefs: true, lineWidth: -1, sortKeys: false });
 }
 
